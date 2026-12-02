@@ -1,0 +1,31 @@
+{
+  "name": "roon-cli",
+  "version": "0.1.0",
+  "description": "A command-line extension for controlling and browsing Roon",
+  "homepage": "https://github.com/salamipurple/roon-cli",
+  "license": "MIT",
+  "private": true,
+  "type": "commonjs",
+  "files": [
+    "src/",
+    "README.md"
+  ],
+  "bin": {
+    "roon-cli": "./src/cli.js",
+    "rcli": "./src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node --test",
+    "check": "node --check src/cli.js && node --check src/roon.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "node-roon-api": "https://codeload.github.com/RoonLabs/node-roon-api/tar.gz/055dae6c2ac45b6c738aa3b9e5ac1fd722ed60e8",
+    "node-roon-api-browse": "https://codeload.github.com/RoonLabs/node-roon-api-browse/tar.gz/98adcbaba3a30fd6ce109c1f04cd361536143222",
+    "node-roon-api-image": "https://codeload.github.com/RoonLabs/node-roon-api-image/tar.gz/a5f0efaf2dfb5457e91abe326c3a40d865131d32",
+    "node-roon-api-transport": "https://codeload.github.com/RoonLabs/node-roon-api-transport/tar.gz/2ee60008a4cdb90c34ff3de58bb4b949067f1d20"
+  }
+}
