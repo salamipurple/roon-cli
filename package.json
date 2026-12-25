@@ -26,8 +26,8 @@
     "LICENSE"
   ],
   "bin": {
-    "roon-cli": "./src/cli.js",
-    "rcli": "./src/cli.js"
+    "roon-cli": "src/cli.js",
+    "rcli": "src/cli.js"
   },
   "scripts": {
     "start": "node src/cli.js server start",

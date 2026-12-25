@@ -136,7 +136,7 @@ test("play-album searches, selects, and plays an album by name", async () => {
             return;
           }
           callback(false, {
-            items: [{ title: "Play Album", item_key: "play-1", hint: "action" }],
+            items: [{ title: "Play Now", item_key: "play-1", hint: "action" }],
           });
         },
       },
@@ -165,6 +165,43 @@ test("play-album searches, selects, and plays an album by name", async () => {
       zone_or_output_id: "zone-1",
     }],
   ]);
+});
+
+test("play-album recognizes an action supplied with the browse result", async () => {
+  let loadCount = 0;
+  const core = {
+    services: {
+      RoonApiTransport: {
+        get_zones(callback) {
+          callback(false, { zones: [{ zone_id: "zone-1", display_name: "Living Room" }] });
+        },
+        get_outputs(callback) {
+          callback(false, { outputs: [] });
+        },
+      },
+      RoonApiBrowse: {
+        browse(options, callback) {
+          if (options.input) {
+            callback(false, { action: "list" });
+          } else if (options.item_key === "album-1") {
+            callback(false, { action: "list", list: { items: [{ title: "Play Album", item_key: "play-1", hint: "action" }] } });
+          } else {
+            callback(false, { action: "list" });
+          }
+        },
+        load(options, callback) {
+          loadCount += 1;
+          if (loadCount === 1) {
+            callback(false, { items: [{ title: "Stardust", item_key: "album-1" }] });
+          } else {
+            callback(false, { items: [] });
+          }
+        },
+      },
+    },
+  };
+
+  assert.equal(await dispatch(core, "play-album", ["Living Room", "Stardust"], {}), 'Playing "Stardust".');
 });
 
 test("browse-load directly exposes the API load request", async () => {

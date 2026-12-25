@@ -283,7 +283,7 @@ async function dispatch(core, command, positional, options, onEvent) {
         throw new Error(`More than one album matched "${albumName}" (${choices}); be more specific.`);
       }
 
-      await call(browse, "browse", {
+      const albumBrowse = await call(browse, "browse", {
         hierarchy: "search",
         item_key: matches[0].item_key,
         zone_or_output_id: zoneId,
@@ -293,11 +293,16 @@ async function dispatch(core, command, positional, options, onEvent) {
         offset: 0,
         count: 200,
       });
-      const actions = (album?.items || []).filter((item) => item.item_key && item.hint !== "header");
-      const action = actions.find((item) => /^(play album|play now|start album|start now)$/i.test(item.title))
-        || actions.find((item) => /play.*album|album.*play|^play$/i.test(item.title));
+      const browseItems = Array.isArray(albumBrowse?.list?.items) ? albumBrowse.list.items : [];
+      const actions = [...browseItems, ...(album?.items || [])]
+        .filter((item) => item.item_key && item.hint !== "header");
+      const action = actions.find((item) => /^(play album|play now|start album|start now|play)$/i.test(item.title))
+        || actions.find((item) => /^(play|start)\b/i.test(item.title))
+        || actions.find((item) => item.hint === "action" && /\b(play|start)\b/i.test(item.title));
       if (!action) {
-        throw new Error(`Found "${matches[0].title}", but Roon did not return a playable album action.`);
+        const available = actions.map((item) => item.title).filter(Boolean);
+        const detail = available.length ? ` Available items: ${available.slice(0, 12).join(", ")}.` : "";
+        throw new Error(`Found "${matches[0].title}", but Roon did not return a recognizable playable album action.${detail}`);
       }
 
       await call(browse, "browse", {
