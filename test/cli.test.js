@@ -110,6 +110,63 @@ test("browse commands load the selected hierarchy after browsing", async () => {
   assert.equal(result.items[0].item_key, "album-1");
 });
 
+test("play-album searches, selects, and plays an album by name", async () => {
+  const calls = [];
+  const core = {
+    services: {
+      RoonApiTransport: {
+        get_zones(callback) {
+          callback(false, { zones: [{ zone_id: "zone-1", display_name: "Living Room" }] });
+        },
+        get_outputs(callback) {
+          callback(false, { outputs: [] });
+        },
+      },
+      RoonApiBrowse: {
+        browse(options, callback) {
+          calls.push(["browse", options]);
+          callback(false, { action: "list" });
+        },
+        load(options, callback) {
+          calls.push(["load", options]);
+          if (options.count === 200 && calls.filter((call) => call[0] === "load").length === 1) {
+            callback(false, {
+              items: [{ title: "Kind of Blue", subtitle: "Miles Davis", item_key: "album-1" }],
+            });
+            return;
+          }
+          callback(false, {
+            items: [{ title: "Play Album", item_key: "play-1", hint: "action" }],
+          });
+        },
+      },
+    },
+  };
+
+  const result = await dispatch(core, "play-album", ["Living Room", "Kind", "of", "Blue"], {});
+  assert.equal(result, 'Playing "Kind of Blue".');
+  assert.deepEqual(calls, [
+    ["browse", {
+      hierarchy: "search",
+      input: "Kind of Blue",
+      pop_all: true,
+      zone_or_output_id: "zone-1",
+    }],
+    ["load", { hierarchy: "search", offset: 0, count: 200 }],
+    ["browse", {
+      hierarchy: "search",
+      item_key: "album-1",
+      zone_or_output_id: "zone-1",
+    }],
+    ["load", { hierarchy: "search", offset: 0, count: 200 }],
+    ["browse", {
+      hierarchy: "search",
+      item_key: "play-1",
+      zone_or_output_id: "zone-1",
+    }],
+  ]);
+});
+
 test("browse-load directly exposes the API load request", async () => {
   let actualOptions;
   const core = {

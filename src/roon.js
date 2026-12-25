@@ -31,6 +31,13 @@ function readState(filePath) {
   }
 }
 
+function updateState(filePath, update) {
+  const config = readState(filePath);
+  update(config);
+  writeState(filePath, config);
+  return config;
+}
+
 function writeState(filePath, state) {
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -66,4 +73,4 @@ function createRoonExtension(onPaired, onUnpaired) {
   return roon;
 }
 
-module.exports = { createRoonExtension, getConfigPath };
+module.exports = { createRoonExtension, getConfigPath, readState, updateState };

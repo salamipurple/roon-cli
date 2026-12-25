@@ -3,17 +3,25 @@
 
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { createRoonExtension } = require("./roon");
+const { startServer } = require("./local-server");
+const { requestServer, serverStatus, stopServer } = require("./local-client");
 
 const HELP = `roon-cli (rcli) - control and browse Roon
 
 Usage:
+  rcli server [start|status|stop]
   rcli <command> [arguments] [options]
+
+Persistent server:
+  server start                           Start Roon Extension and keep it connected
+  server status                          Show server and Core connection status
+  server stop                            Stop the local server
 
 Zones and outputs:
   zones [--json]                         List zones and now-playing state
   outputs [--json]                       List outputs and volume capabilities
   control <zone> <play|pause|playpause|stop|previous|next>
+  play-album <zone-or-output> <album name>
   pause-all
   mute-all <mute|unmute>
   volume <output> <set|up|down|relative|step> [value]
@@ -41,19 +49,24 @@ Library and artwork:
 
 General options:
   --json                                Print machine-readable JSON
-  --timeout <milliseconds>              Core discovery timeout (default: 30000)
+  --timeout <milliseconds>              Wait for Core connection (default: 30000)
   -h, --help                            Show this help
 
-Use the zone/output ID or its exact display name. Run "rcli" commands from any
-directory; authorization is stored in the user's operating-system config folder.
-The first run may require enabling "Roon CLI" in Roon's Settings > Setup > Extensions.
+Start the server once with "rcli server start"; keep it running while using
+other rcli commands. It listens only on localhost and keeps a single Core
+connection alive. Use "rcli server status" to check it, or "rcli server stop"
+to stop it. Run the server in the foreground under systemd on a Raspberry Pi.
+
+Use the zone/output ID or its exact display name. Authorization and local server
+credentials are stored in the user's OS config folder. Enable Roon CLI in Roon's
+Settings > Setup > Extensions the first time.
 `;
 
 const BOOLEAN_OPTIONS = new Set(["json", "pop-all", "relative", "refresh-list"]);
 const COMMANDS = new Set([
   "zones", "outputs", "pause-all", "mute-all", "control", "volume", "mute", "seek",
   "settings", "standby", "toggle-standby", "switch", "transfer", "group", "ungroup",
-  "play-from-here", "browse", "browse-load", "image", "queue", "watch",
+  "play-from-here", "play-album", "browse", "browse-load", "image", "queue", "watch",
 ]);
 
 function parseArgs(args) {
@@ -206,7 +219,7 @@ function validateBrowseLoadOptions(offset, count, level, displayOffset) {
   }
 }
 
-async function dispatch(core, command, positional, options) {
+async function dispatch(core, command, positional, options, onEvent) {
   const transport = core.services.RoonApiTransport;
   const browse = core.services.RoonApiBrowse;
   const image = core.services.RoonApiImage;
@@ -235,6 +248,64 @@ async function dispatch(core, command, positional, options) {
         throw new Error(`Unsupported transport action "${action}".`);
       }
       return finish(call(transport, "control", zone, action));
+    }
+    case "play-album": {
+      const zoneOrOutput = await resolveZoneOrOutput(transport, target(0, "zone or output"));
+      if (positional.length < 2) throw new Error("play-album requires an album name.");
+      const albumName = positional.slice(1).join(" ");
+      const zoneId = zoneOrOutput.zone_id || zoneOrOutput.output_id;
+
+      await call(browse, "browse", {
+        hierarchy: "search",
+        input: albumName,
+        pop_all: true,
+        zone_or_output_id: zoneId,
+      });
+      const search = await call(browse, "load", {
+        hierarchy: "search",
+        offset: 0,
+        count: 200,
+      });
+      const searchItems = (search?.items || []).filter((item) =>
+        item.item_key && item.hint !== "header");
+      const normalize = (value) => String(value || "").trim().toLowerCase();
+      const wanted = normalize(albumName);
+      let matches = searchItems.filter((item) => normalize(item.title) === wanted);
+      if (matches.length === 0) {
+        matches = searchItems.filter((item) => normalize(item.title).includes(wanted));
+      }
+
+      if (matches.length === 0) {
+        throw new Error(`No album matching "${albumName}" was found.`);
+      }
+      if (matches.length > 1) {
+        const choices = [...new Set(matches.map((item) => item.title))].slice(0, 10).join(", ");
+        throw new Error(`More than one album matched "${albumName}" (${choices}); be more specific.`);
+      }
+
+      await call(browse, "browse", {
+        hierarchy: "search",
+        item_key: matches[0].item_key,
+        zone_or_output_id: zoneId,
+      });
+      const album = await call(browse, "load", {
+        hierarchy: "search",
+        offset: 0,
+        count: 200,
+      });
+      const actions = (album?.items || []).filter((item) => item.item_key && item.hint !== "header");
+      const action = actions.find((item) => /^(play album|play now|start album|start now)$/i.test(item.title))
+        || actions.find((item) => /play.*album|album.*play|^play$/i.test(item.title));
+      if (!action) {
+        throw new Error(`Found "${matches[0].title}", but Roon did not return a playable album action.`);
+      }
+
+      await call(browse, "browse", {
+        hierarchy: "search",
+        item_key: action.item_key,
+        zone_or_output_id: zoneId,
+      });
+      return `Playing "${matches[0].title}".`;
     }
     case "volume": {
       const output = await resolveOutput(transport, target(0, "output"));
@@ -418,19 +489,37 @@ async function dispatch(core, command, positional, options) {
     case "watch": {
       const kind = target(0, "subscription type");
       if (kind === "zones") {
-        transport.subscribe_zones((event, data) => print({ event, ...data }, options.json));
-        return "Watching zones; press Ctrl-C to stop.";
+        const subscription = transport.subscribe_zones((event, data) => {
+          const value = { event, ...data };
+          if (onEvent) onEvent(value);
+          else print(value, options.json);
+        });
+        return onEvent
+          ? { message: "Watching zones; press Ctrl-C to stop.", unsubscribe: () => subscription.unsubscribe() }
+          : "Watching zones; press Ctrl-C to stop.";
       }
       if (kind === "outputs") {
-        transport.subscribe_outputs((event, data) => print({ event, ...data }, options.json));
-        return "Watching outputs; press Ctrl-C to stop.";
+        const subscription = transport.subscribe_outputs((event, data) => {
+          const value = { event, ...data };
+          if (onEvent) onEvent(value);
+          else print(value, options.json);
+        });
+        return onEvent
+          ? { message: "Watching outputs; press Ctrl-C to stop.", unsubscribe: () => subscription.unsubscribe() }
+          : "Watching outputs; press Ctrl-C to stop.";
       }
       if (kind === "queue") {
         const zone = await resolveZoneOrOutput(transport, target(1, "zone or output"));
         const count = integerOption(options.count, "--count", 100);
         if (count <= 0) throw new Error("--count must be greater than zero.");
-        transport.subscribe_queue(zone, count, (event, data) => print({ event, ...data }, options.json));
-        return "Watching queue; press Ctrl-C to stop.";
+        const subscription = transport.subscribe_queue(zone, count, (event, data) => {
+          const value = { event, ...data };
+          if (onEvent) onEvent(value);
+          else print(value, options.json);
+        });
+        return onEvent
+          ? { message: "Watching queue; press Ctrl-C to stop.", unsubscribe: () => subscription.unsubscribe() }
+          : "Watching queue; press Ctrl-C to stop.";
       }
       throw new Error("watch expects zones, outputs, or queue.");
     }
@@ -460,63 +549,39 @@ function subscribeOnce(subscribe) {
   });
 }
 
-async function run(command, positional, options) {
-  const timeoutMs = numberOption(options.timeout, "--timeout", 30000);
-  if (timeoutMs <= 0) throw new Error("--timeout must be greater than zero.");
-  const watch = command === "watch";
+async function executeCommand(core, args, onEvent) {
+  const [command, ...rest] = args;
+  if (!COMMANDS.has(command)) {
+    throw new Error(`Unknown command "${command}". Run "rcli --help" to see available commands.`);
+  }
+  const { positional, options } = parseArgs(rest);
+  return dispatch(core, command, positional, options, onEvent);
+}
 
-  return new Promise((resolve, reject) => {
-    let finished = false;
-    let started = false;
-    let roon;
-    let timeout;
-    const setTimeoutError = (message) => {
-      clearTimeout(timeout);
-      timeout = setTimeout(() => finish(new Error(message)), timeoutMs);
-    };
-    setTimeoutError(
-      `No authorized Roon Core was found within ${timeoutMs} ms. Check that Roon is running on the same network and enable Roon CLI in Roon's extension settings.`,
-    );
+async function handleServerCommand(args) {
+  const action = args[0] || "start";
+  if (args.length > 1 || !["start", "status", "stop"].includes(action)) {
+    throw new Error("Usage: rcli server [start|status|stop]");
+  }
 
-    const finish = (error, value, keepOpen = false) => {
-      if (finished) return;
-      if (keepOpen) {
-        clearTimeout(timeout);
-        print(value, options.json);
-        return;
-      }
-      finished = true;
-      clearTimeout(timeout);
-      process.removeListener("SIGINT", onInterrupt);
-      roon?.stop_discovery();
-      roon?.disconnect_all();
-      if (error) reject(error);
-      else resolve(value);
-    };
+  if (action === "start") {
+    await startServer(executeCommand);
+    return;
+  }
+  if (action === "stop") {
+    await stopServer();
+    process.stdout.write("Roon CLI server stopping.\n");
+    return;
+  }
 
-    const onInterrupt = () => finish();
-    process.once("SIGINT", onInterrupt);
-
-    try {
-      roon = createRoonExtension(async (core) => {
-        if (started || finished) return;
-        started = true;
-        setTimeoutError(`Command "${command}" did not complete within ${timeoutMs} ms.`);
-        try {
-          const value = await dispatch(core, command, positional, options);
-          if (watch) finish(null, value, true);
-          else finish(null, value);
-        } catch (error) {
-          finish(error);
-        }
-      }, () => {
-        if (!finished) finish(new Error("The connection to the paired Roon Core was lost."));
-      });
-      roon.start_discovery();
-    } catch (error) {
-      finish(error);
-    }
-  });
+  const status = await serverStatus();
+  if (!status.running) {
+    process.stdout.write("Roon CLI server is not running.\n");
+    return;
+  }
+  process.stdout.write(status.connected
+    ? `Roon CLI server is running on 127.0.0.1:${status.port}, connected to "${status.core.name}".\n`
+    : `Roon CLI server is running on 127.0.0.1:${status.port}, waiting for a Roon Core.\n`);
 }
 
 async function main(args = process.argv.slice(2)) {
@@ -526,12 +591,24 @@ async function main(args = process.argv.slice(2)) {
   }
 
   const [command, ...rest] = args;
+  if (command === "server") {
+    await handleServerCommand(rest);
+    return;
+  }
   if (!COMMANDS.has(command)) {
     throw new Error(`Unknown command "${command}". Run "rcli --help" to see available commands.`);
   }
-  const { positional, options } = parseArgs(rest);
-  const result = await run(command, positional, options);
-  print(result, options.json);
+  const { options } = parseArgs(rest);
+  const timeoutMs = numberOption(options.timeout, "--timeout", 30000);
+  if (timeoutMs <= 0) throw new Error("--timeout must be greater than zero.");
+  const result = await requestServer(args, {
+    timeoutMs,
+    onEvent: (value) => {
+      if (value.message) process.stdout.write(`${value.message}\n`);
+      else if (value.event) print(value.event, options.json);
+    },
+  });
+  if (command !== "watch") print(result, options.json);
 }
 
 if (require.main === module) {
@@ -541,4 +618,12 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, parseArgs, boolOption, numberOption, integerOption, dispatch };
+module.exports = {
+  main,
+  parseArgs,
+  boolOption,
+  numberOption,
+  integerOption,
+  dispatch,
+  executeCommand,
+};

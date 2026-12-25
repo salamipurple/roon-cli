@@ -1,23 +1,39 @@
 {
-  "name": "roon-cli",
-  "version": "0.1.0",
+  "name": "@salamipurple/roon-cli",
+  "version": "0.2.0",
   "description": "A command-line extension for controlling and browsing Roon",
+  "keywords": [
+    "roon",
+    "cli",
+    "music",
+    "audio",
+    "transport"
+  ],
   "homepage": "https://github.com/salamipurple/roon-cli",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/salamipurple/roon-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/salamipurple/roon-cli/issues"
+  },
   "license": "MIT",
-  "private": true,
+  "author": "salamipurple",
   "type": "commonjs",
   "files": [
     "src/",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "bin": {
     "roon-cli": "./src/cli.js",
     "rcli": "./src/cli.js"
   },
   "scripts": {
-    "start": "node src/cli.js",
+    "start": "node src/cli.js server start",
     "test": "node --test",
-    "check": "node --check src/cli.js && node --check src/roon.js"
+    "check": "node --check src/cli.js && node --check src/roon.js && node --check src/local-server.js && node --check src/local-client.js",
+    "prepublishOnly": "npm run check && npm test"
   },
   "engines": {
     "node": ">=18"
